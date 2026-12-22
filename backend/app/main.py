@@ -14543,8 +14543,8 @@ _HTML_CACHE_HEADERS = {"Cache-Control": "no-cache, must-revalidate"}
 
 @app.get("/health")
 async def health_check():
-    """Health check endpoint."""
-    return {"status": "healthy"}
+    """Health check endpoint. Advertise the local, review-only handoff."""
+    return JSONResponse({"status": "healthy"}, headers={"X-LayerAnvil-Handoff": "1"})
 
 
 # GET + HEAD on the three PWA bootstrap routes (#1460). Scanners and a plain

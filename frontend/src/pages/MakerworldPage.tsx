@@ -118,7 +118,19 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
 
   const canImport = hasPermission('makerworld:import');
 
-  const [urlInput, setUrlInput] = useState('');
+  // LayerAnvil only supplies IDs in the fragment, never a server to fetch
+  // or an action. Even a valid link still needs an explicit Resolve click.
+  const [handoff] = useState(() => {
+    const match = /^#layeranvil=([1-9]\d{0,14})(?:\.([1-9]\d{0,14}))?$/.exec(window.location.hash);
+    if (!match) return null;
+    const [, model, profile] = match;
+    return {
+      model: Number(model),
+      profile: profile ? Number(profile) : null,
+      url: 'https://makerworld.com/models/' + model + (profile ? '#profileId-' + profile : ''),
+    };
+  });
+  const [urlInput, setUrlInput] = useState(handoff?.url ?? '');
   const [resolved, setResolved] = useState<MakerworldResolvedModel | null>(null);
   // Selected target folder. ``null`` means "let the backend use the default
   // MakerWorld folder" (auto-created if missing). Any other value is the id
@@ -349,7 +361,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
   // error toast but continues with the next plate (partial success is
   // better than a whole-batch abort).
   const handleImportAll = async () => {
-    if (!resolved) return;
+    if (!resolved || handoff) return;
     const plates = resolved.instances.filter((inst) => {
       const pid = pickNumber(inst, 'profileId');
       return pid !== null && !importsByProfile[pid];
@@ -401,7 +413,17 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
 
   const design = resolved?.design;
   const creator = pickObject(design, 'designCreator');
-  const instances = resolved?.instances ?? [];
+  const available = resolved?.instances ?? [];
+  // Public links can identify an instance, while library links can use
+  // its profileId. Pass the original pair to the existing importer.
+  const matches = handoff?.profile
+    ? available.filter((row) => pickNumber(row, 'id') === handoff.profile || pickNumber(row, 'profileId') === handoff.profile)
+    : available;
+  const mismatch = handoff && resolved && (
+    resolved.model_id !== handoff.model ||
+    (handoff.profile && (matches.length !== 1 || !pickNumber(matches[0], 'id') || !pickNumber(matches[0], 'profileId')))
+  );
+  const instances = mismatch ? [] : matches;
   const alreadyImported = (resolved?.already_imported_library_ids.length ?? 0) > 0;
 
   // Only block Print Now / Import actions on an import-capable login.
@@ -469,10 +491,20 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
           <h2 className="text-lg font-semibold">{t('makerworld.pasteUrlHeader')}</h2>
         </CardHeader>
         <CardContent>
+          {handoff && (
+            <div className="mb-3 text-sm space-y-2">
+              <p className="font-semibold text-bambu-green">LayerAnvil / X2D review</p>
+              <p>Model {handoff.model} {handoff.profile ? ' / Profile ' + handoff.profile : ' / Choose a profile after resolving'}</p>
+              <p>Resolve to view the listing. Before slicing, confirm the X2D preset, nozzle, plate, supports and AMS slots.</p>
+              {mismatch && <p role="alert" className="text-red-500">No unique match for this selection. Import blocked. Check the original MakerWorld link.</p>}
+              <a className="underline" href="/model-sources?tab=makerworld">Leave review and paste a different link</a>
+            </div>
+          )}
           <form onSubmit={handleResolve} className="flex gap-2">
             <input
               type="text"
               value={urlInput}
+              readOnly={!!handoff}
               onChange={(e) => setUrlInput(e.target.value)}
               placeholder={t('makerworld.pasteUrlPlaceholder')}
               className="flex-1 min-w-0 px-3 py-2 border rounded bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-700"
@@ -580,7 +612,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
                       </option>
                     ))}
                 </select>
-                <Button
+                {!handoff && <Button
                   variant="primary"
                   size="sm"
                   disabled={
@@ -606,7 +638,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
                       <span className="ml-2">{t('makerworld.importAll')}</span>
                     </>
                   )}
-                </Button>
+                </Button>}
               </div>
             </div>
           </CardHeader>
@@ -704,7 +736,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
                         <Button
                           variant="ghost"
                           size="sm"
-                          disabled={!canImport || !canDownload || isImporting || isPrinting || bulkProgress !== null}
+                          disabled={(!!handoff && !profileId) || !canImport || !canDownload || isImporting || isPrinting || bulkProgress !== null}
                           onClick={() => importMutation.mutate({ instanceId, profileId })}
                           title={!canDownload ? t('makerworld.signInRequiredTitle') : undefined}
                         >
@@ -726,7 +758,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
                         <Button
                           variant="primary"
                           size="sm"
-                          disabled={!canImport || !canDownload || isImporting || isPrinting || bulkProgress !== null}
+                          disabled={(!!handoff && !profileId) || !canImport || !canDownload || isImporting || isPrinting || bulkProgress !== null}
                           onClick={() => sliceMutation.mutate({ instanceId, profileId })}
                           title={!canDownload ? t('makerworld.signInRequiredTitle') : undefined}
                         >

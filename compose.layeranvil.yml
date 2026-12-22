@@ -1,0 +1,16 @@
+# Separate from upstream's host-networked deployment. No printer discovery or virtual printer ports.
+name: layeranvil-bridge
+services:
+  review:
+    build: .
+    image: layeranvil-bambuddy:08l
+    restart: "no"
+    ports:
+      - "127.0.0.1:18483:8000"
+    volumes:
+      - review-data:/app/data
+      - review-logs:/app/logs
+    stop_grace_period: 30s
+volumes:
+  review-data:
+  review-logs:

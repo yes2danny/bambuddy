@@ -83,7 +83,41 @@ function useAuthedHandlers(opts: {
   );
 }
 
-afterEach(() => server.resetHandlers());
+afterEach(() => {
+  server.resetHandlers();
+  window.history.replaceState(null, '', '/');
+});
+
+describe('LayerAnvil review', () => {
+  it.each(['1452158', '298919564'])('matches the requested profile %s without sending a job', async (id) => {
+    useAuthedHandlers();
+    let requests = 0;
+    server.use(http.post('*/makerworld/resolve', () => {
+      requests++;
+      return HttpResponse.json(resolveResponse());
+    }));
+    window.location.hash = '#layeranvil=1400373.' + id;
+    render(<MakerworldPage />);
+    expect(await screen.findByDisplayValue('https://makerworld.com/models/1400373#profileId-' + id)).toHaveAttribute('readonly');
+    expect(requests).toBe(0);
+    await userEvent.click(screen.getByRole('button', { name: /Resolve/i }));
+    expect(await screen.findByText('12 cells')).toBeInTheDocument();
+    expect(screen.queryByText('9 cells')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Import all/i })).toBeNull();
+    expect(requests).toBe(1);
+  });
+
+  it.each(['1400373.7', '123.1452158'])('rejects a mismatched selection %s', async (id) => {
+    useAuthedHandlers();
+    server.use(http.post('*/makerworld/resolve', () => HttpResponse.json(resolveResponse())));
+    window.location.hash = '#layeranvil=' + id;
+    render(<MakerworldPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /Resolve/i }));
+    expect(await screen.findByText(/Import blocked/)).toBeInTheDocument();
+    expect(screen.queryByText('12 cells')).toBeNull();
+    expect(screen.queryByText('9 cells')).toBeNull();
+  });
+});
 
 describe('MakerworldPage', () => {
   it('renders the sign-in-required banner when no Bambu Cloud token is stored', async () => {
