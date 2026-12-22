@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
-import { Link } from 'react-router-dom';
+import { parseReview } from '../utils/layeranvil';
+import { Link, useLocation } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { AlertCircle, ArrowRight, Check, ChevronLeft, ChevronRight, Download, ExternalLink, FolderOpen, Globe, Images, Loader2, Trash2, X } from 'lucide-react';
 
 import {
   api,
+  ApiError,
   type MakerworldImportResponse,
   type MakerworldRecentImport,
   type MakerworldResolvedModel,
@@ -111,6 +113,17 @@ function useElapsedSeconds(active: boolean): number {
 /** ``embedded`` renders it as the MakerWorld tab of the Model Sources page,
  *  which brings its own page title. */
 export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}) {
+  // A fragment-only navigation reuses the same route. Key the session so
+  // the previous selection's resolved rows and actions cannot survive it.
+  const { hash } = useLocation();
+  const handoff = parseReview(hash);
+  return <MakerworldSession key={handoff?.url ?? ''} embedded={embedded} handoff={handoff} />;
+}
+
+function MakerworldSession({ embedded, handoff }: {
+  embedded: boolean;
+  handoff: ReturnType<typeof parseReview>;
+}) {
   const { t } = useTranslation();
   const { hasPermission } = useAuth();
   const { showToast } = useToast();
@@ -118,18 +131,13 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
 
   const canImport = hasPermission('makerworld:import');
 
-  // LayerAnvil only supplies IDs in the fragment, never a server to fetch
-  // or an action. Even a valid link still needs an explicit Resolve click.
-  const [handoff] = useState(() => {
-    const match = /^#layeranvil=([1-9]\d{0,14})(?:\.([1-9]\d{0,14}))?$/.exec(window.location.hash);
-    if (!match) return null;
-    const [, model, profile] = match;
-    return {
-      model: Number(model),
-      profile: profile ? Number(profile) : null,
-      url: 'https://makerworld.com/models/' + model + (profile ? '#profileId-' + profile : ''),
-    };
-  });
+  // An already started import can finish after the user leaves the review.
+  // Keep its library entry, but don't launch a slicer for the old selection.
+  const active = useRef(true);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const [urlInput, setUrlInput] = useState(handoff?.url ?? '');
   const [resolved, setResolved] = useState<MakerworldResolvedModel | null>(null);
   // Selected target folder. ``null`` means "let the backend use the default
@@ -182,6 +190,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
   });
 
   const recentQuery = useQuery({
+    enabled: !handoff,
     queryKey: ['makerworld-recent-imports'],
     queryFn: () => api.getMakerworldRecentImports(10),
   });
@@ -234,9 +243,28 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
     }
   }, [urlInput, resolved, resolvedForUrl]);
 
+  const importProfile = async ({ instanceId, profileId }: { instanceId: number; profileId: number | null }) => {
+    const data = await api.importMakerworldInstance(
+      resolved?.model_id ?? 0, instanceId, profileId, selectedFolderId, handoff ? true : undefined,
+    );
+    if (handoff && data.profile_id !== profileId) {
+      queryClient.invalidateQueries({ queryKey: ['library-files'] });
+      throw new Error('The returned profile differs from your selection. Check the saved file in the library before slicing.');
+    }
+    return data;
+  };
+
+  const handleImportError = (err: Error) => {
+    if (handoff && err instanceof ApiError && err.status === 409) {
+      setResolved(null);
+      setResolvedForUrl('');
+      setImportsByProfile({});
+    }
+    showToast(err.message || t('makerworld.errors.downloadFailed'), 'error');
+  };
+
   const importMutation = useMutation({
-    mutationFn: ({ instanceId, profileId }: { instanceId: number; profileId: number | null }) =>
-      api.importMakerworldInstance(resolved?.model_id ?? 0, instanceId, profileId, selectedFolderId),
+    mutationFn: importProfile,
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['library-files'] });
       // Backend auto-creates a "MakerWorld" folder on first import; refresh
@@ -244,6 +272,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
       queryClient.invalidateQueries({ queryKey: ['library-folders'] });
       // Track by profile_id so each plate's row can render its own inline
       // follow-up buttons even after multiple imports in the same session.
+      if (handoff && !active.current) return;
       if (data.profile_id) {
         setImportsByProfile((prev) => ({ ...prev, [data.profile_id!]: data }));
       }
@@ -252,7 +281,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
         'success',
       );
     },
-    onError: (err: Error) => showToast(err.message || t('makerworld.errors.downloadFailed'), 'error'),
+    onError: handleImportError,
   });
 
   // "Print Now" is a two-step mutation: import to library, then open the
@@ -289,12 +318,12 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
   // user's actual "I want to print this" destination. Mirrors MakerWorld's
   // own "Download and Open" button behaviour.
   const sliceMutation = useMutation({
-    mutationFn: ({ instanceId, profileId }: { instanceId: number; profileId: number | null }) =>
-      api.importMakerworldInstance(resolved?.model_id ?? 0, instanceId, profileId, selectedFolderId),
+    mutationFn: importProfile,
     onSuccess: async (data: MakerworldImportResponse) => {
       queryClient.invalidateQueries({ queryKey: ['library-files'] });
       queryClient.invalidateQueries({ queryKey: ['library-folders'] });
       queryClient.invalidateQueries({ queryKey: ['makerworld-recent-imports'] });
+      if (handoff && !active.current) return;
       if (data.profile_id) {
         setImportsByProfile((prev) => ({ ...prev, [data.profile_id!]: data }));
       }
@@ -307,7 +336,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
         await handleOpenInSlicer(data.library_file_id, data.filename, preferredSlicer);
       }
     },
-    onError: (err: Error) => showToast(err.message || t('makerworld.errors.downloadFailed'), 'error'),
+    onError: handleImportError,
   });
 
   // Tick while an import is in-flight so we can show "Downloading… (12 s)"
@@ -317,10 +346,16 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
   const importElapsed = useElapsedSeconds(importMutation.isPending || sliceMutation.isPending);
   const importPhaseLabel = phaseLabelForElapsed(importElapsed, t);
 
+  const reviewBusy = !!handoff && (importMutation.isPending || sliceMutation.isPending || deleteImportMutation.isPending);
   const handleResolve = (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = urlInput.trim();
-    if (!trimmed) return;
+    if (!trimmed || resolveMutation.isPending || reviewBusy) return;
+    if (handoff) {
+      setResolved(null);
+      setResolvedForUrl('');
+      setImportsByProfile({});
+    }
     resolveMutation.mutate(trimmed);
   };
 
@@ -402,11 +437,13 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
     try {
       const { token } = await api.createLibrarySlicerToken(fileId);
       const path = api.getLibrarySlicerDownloadUrl(fileId, token, filename);
+      if (handoff && !active.current) return;
       openInSlicer(`${window.location.origin}${path}`, slicer);
     } catch {
       // Auth-disabled fallback — the plain download URL is already public
       // in that case.
       const path = api.getLibraryFileDownloadUrl(fileId);
+      if (handoff && !active.current) return;
       openInSlicer(`${window.location.origin}${path}`, slicer);
     }
   };
@@ -419,9 +456,23 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
   const matches = handoff?.profile
     ? available.filter((row) => pickNumber(row, 'id') === handoff.profile || pickNumber(row, 'profileId') === handoff.profile)
     : available;
+  // The importer keys files by profileId. Even if the selected instance
+  // matches exactly once, a second row sharing its profileId is ambiguous.
+  const ids = new Set<number>();
+  const profiles = new Set<number>();
+  const invalidPair = handoff && available.some((row) => {
+    const id = pickNumber(row, 'id');
+    const profile = pickNumber(row, 'profileId');
+    if (id === null || !Number.isSafeInteger(id) || id <= 0 || ids.has(id) ||
+        profile === null || !Number.isSafeInteger(profile) || profile <= 0 || profiles.has(profile)) return true;
+    ids.add(id);
+    profiles.add(profile);
+    return false;
+  });
   const mismatch = handoff && resolved && (
     resolved.model_id !== handoff.model ||
-    (handoff.profile && (matches.length !== 1 || !pickNumber(matches[0], 'id') || !pickNumber(matches[0], 'profileId')))
+    (design?.id != null && String(design.id) !== String(handoff.model)) ||
+    invalidPair || matches.length === 0 || (handoff.profile !== null && matches.length !== 1)
   );
   const instances = mismatch ? [] : matches;
   const alreadyImported = (resolved?.already_imported_library_ids.length ?? 0) > 0;
@@ -459,7 +510,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
       {/* Two-column layout: main flow on the left, sticky "Recent imports"
           sidebar on the right at lg+. Collapses to single column on narrow
           screens (tablet/phone), with the sidebar tucked below the main flow. */}
-      <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
+      <div className={handoff ? 'grid gap-6' : 'grid gap-6 lg:grid-cols-[1fr_20rem]'}>
         <div className="space-y-6 min-w-0">
       {!canDownload && (
         <Card className="border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20">
@@ -513,7 +564,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
             <Button
               type="submit"
               variant="primary"
-              disabled={!urlInput.trim() || resolveMutation.isPending}
+              disabled={!urlInput.trim() || resolveMutation.isPending || reviewBusy}
             >
               {resolveMutation.isPending ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -526,7 +577,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
         </CardContent>
       </Card>
 
-      {resolved && (
+      {resolved && !mismatch && (
         <Card>
           <CardContent>
             <div className="flex gap-4 py-2">
@@ -572,7 +623,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
                 )}
                 {resolved && (
                   <a
-                    href={`https://makerworld.com/models/${resolved.model_id}${resolved.profile_id ? `#profileId-${resolved.profile_id}` : ''}`}
+                    href={handoff?.url ?? `https://makerworld.com/models/${resolved.model_id}${resolved.profile_id ? `#profileId-${resolved.profile_id}` : ''}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="mt-3 inline-flex items-center gap-1 text-xs text-brand-500 hover:underline"
@@ -736,7 +787,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
                         <Button
                           variant="ghost"
                           size="sm"
-                          disabled={(!!handoff && !profileId) || !canImport || !canDownload || isImporting || isPrinting || bulkProgress !== null}
+                          disabled={reviewBusy || !canImport || !canDownload || isImporting || isPrinting || bulkProgress !== null}
                           onClick={() => importMutation.mutate({ instanceId, profileId })}
                           title={!canDownload ? t('makerworld.signInRequiredTitle') : undefined}
                         >
@@ -758,7 +809,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
                         <Button
                           variant="primary"
                           size="sm"
-                          disabled={(!!handoff && !profileId) || !canImport || !canDownload || isImporting || isPrinting || bulkProgress !== null}
+                          disabled={reviewBusy || !canImport || !canDownload || isImporting || isPrinting || bulkProgress !== null}
                           onClick={() => sliceMutation.mutate({ instanceId, profileId })}
                           title={!canDownload ? t('makerworld.signInRequiredTitle') : undefined}
                         >
@@ -876,7 +927,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
         {/* Right column — Recent imports sidebar. Sticky at lg+ so it stays
             reachable while browsing long plate lists. Vertical list here,
             not the horizontal scroll we used in the bottom-of-page layout. */}
-        <aside className="lg:sticky lg:top-6 lg:self-start min-w-0">
+        {!handoff && <aside className="lg:sticky lg:top-6 lg:self-start min-w-0">
           {recentQuery.data && recentQuery.data.length > 0 && (
             <Card>
               <CardHeader>
@@ -959,7 +1010,7 @@ export function MakerworldPage({ embedded = false }: { embedded?: boolean } = {}
               </CardContent>
             </Card>
           )}
-        </aside>
+        </aside>}
       </div>
 
       <p className="text-xs text-gray-500 dark:text-gray-400 pt-4 border-t border-gray-200 dark:border-gray-700">

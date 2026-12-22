@@ -46,6 +46,7 @@ from backend.app.services.model_providers.makerworld.errors import (
     MakerWorldAuthError,
     MakerWorldForbiddenError,
     MakerWorldNotFoundError,
+    MakerWorldSelectionChangedError,
     MakerWorldUnavailableError,
     MakerWorldUrlError,
 )
@@ -251,6 +252,10 @@ class MakerWorldService(ProviderService):
 
         profile_id = int(ref.sub_id) if ref.sub_id else None
         envelope: dict[str, Any] | None = None
+        if ref.expected_instance_id is not None:
+            if profile_id is None or profile_id <= 0 or ref.expected_instance_id <= 0:
+                raise MakerWorldSelectionChangedError()
+            await self._verify_instance(model_id, design, profile_id, ref.expected_instance_id)
         if profile_id is None:
             for instance in design.get("instances") or []:
                 pid = instance.get("profileId")
@@ -268,11 +273,13 @@ class MakerWorldService(ProviderService):
                 raise MakerWorldUnavailableError("MakerWorld returned no instances for this model")
 
         manifest: dict[str, Any] = {}
-        instance_id = await self._instance_id_for_profile(model_id, design, profile_id, envelope)
+        instance_id = ref.expected_instance_id
+        if instance_id is None:
+            instance_id = await self._instance_id_for_profile(model_id, design, profile_id, envelope)
         if instance_id is not None:
             manifest = await self.get_instance_download(instance_id)
         signed_url = manifest.get("url")
-        if not signed_url or not isinstance(signed_url, str):
+        if ref.expected_instance_id is None and (not signed_url or not isinstance(signed_url, str)):
             alphanumeric_model_id = design.get("modelId")
             if not isinstance(alphanumeric_model_id, str) or not alphanumeric_model_id:
                 raise MakerWorldUnavailableError("MakerWorld design metadata missing the modelId field")
@@ -472,6 +479,35 @@ class MakerWorldService(ProviderService):
             "instance",
             instance_id,
         )
+
+    async def _verify_instance(self, model_id: int, design: dict[str, Any], profile_id: int, instance_id: int) -> None:
+        """Check both directions of the reviewed pair before requesting a signed URL.
+        Use the normal instances lookup only if the design omits this plate.
+        A conflicting mapping is final, never a reason to try another file.
+        """
+        if type(design.get("id")) is not int or design["id"] != model_id:
+            raise MakerWorldSelectionChangedError()
+
+        def matching(rows: Any) -> list[dict[str, Any]]:
+            if not isinstance(rows, list):
+                return []
+            return [
+                row
+                for row in rows
+                if isinstance(row, dict) and (row.get("profileId") == profile_id or row.get("id") == instance_id)
+            ]
+
+        matches = matching(design.get("instances"))
+        if not matches:
+            matches = matching((await self.get_design_instances(model_id)).get("hits"))
+        if (
+            len(matches) != 1
+            or type(matches[0].get("id")) is not int
+            or type(matches[0].get("profileId")) is not int
+            or matches[0]["id"] != instance_id
+            or matches[0]["profileId"] != profile_id
+        ):
+            raise MakerWorldSelectionChangedError()
 
     async def _instance_id_for_profile(
         self, model_id: int, design: dict[str, Any], profile_id: int, envelope: dict[str, Any] | None = None

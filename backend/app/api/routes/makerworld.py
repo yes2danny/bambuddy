@@ -66,6 +66,7 @@ from backend.app.services.model_providers.base import (
     ProviderUnavailableError,
     ProviderUrlError,
 )
+from backend.app.services.model_providers.makerworld.errors import MakerWorldSelectionChangedError
 from backend.app.services.model_providers.makerworld.service import MakerWorldService
 
 logger = logging.getLogger(__name__)
@@ -161,6 +162,8 @@ async def _build_service(
 
 def _map_service_error(exc: ProviderError) -> HTTPException:
     """Translate provider service exceptions into HTTP responses."""
+    if isinstance(exc, MakerWorldSelectionChangedError):
+        return HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, ProviderUrlError):
         return HTTPException(status_code=400, detail=str(exc))
     if isinstance(exc, ProviderAuthError):
@@ -347,6 +350,18 @@ async def import_instance(
     provider = _provider_for_source(body.source_type)
     current_user = await _authorize_for_provider(provider, provider.import_permission, credentials, x_api_key)
 
+    if body.verify_instance and (
+        provider is not makerworld_provider
+        or body.model_id <= 0
+        or not body.instance_id
+        or body.instance_id <= 0
+        or not body.profile_id
+        or body.profile_id <= 0
+    ):
+        raise HTTPException(
+            status_code=400, detail="Review requires positive MakerWorld model, instance and profile IDs."
+        )
+
     if body.folder_id is not None:
         # Only into a folder the user may write to (#3201).
         target_folder = await get_writable_folder(db, body.folder_id, actor)
@@ -356,6 +371,9 @@ async def import_instance(
                 detail="Cannot import into a read-only external folder",
             )
         effective_folder_id: int | None = body.folder_id
+    elif body.verify_instance:
+        # Don't create a default folder for a review that fails verification.
+        effective_folder_id = None
     else:
         # Default destination: the resolved provider's dedicated top-level
         # folder (``default_folder_name`` — read off *provider*, not the
@@ -383,10 +401,13 @@ async def import_instance(
         source_type=provider.source_type,
         external_id=str(body.model_id),
         sub_id=str(body.profile_id) if body.profile_id else None,
+        expected_instance_id=body.instance_id if body.verify_instance else None,
     )
 
     try:
         info = await service.get_download(ref)
+        if body.verify_instance and info.ref != ref:
+            raise MakerWorldSelectionChangedError()
         # The provider enriches ``sub_id`` with the actually-resolved profile
         # when the caller omitted one.
         resolved_profile_id = int(info.ref.sub_id) if info.ref.sub_id else None
@@ -413,6 +434,9 @@ async def import_instance(
                 was_existing=True,
             )
 
+        if body.verify_instance and body.folder_id is None and provider.default_folder_name:
+            default_folder = await default_import_folder(db, provider.default_folder_name, actor)
+            effective_folder_id = default_folder.id
         download = await service.download(info)
     except ProviderError as exc:
         raise _map_service_error(exc) from exc

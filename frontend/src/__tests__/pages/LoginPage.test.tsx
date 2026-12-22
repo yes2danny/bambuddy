@@ -819,7 +819,7 @@ describe('LoginPage', () => {
 
     // BrowserRouter reads router state from history.state.usr, which is where
     // ProtectedRoute's navigate('/login', { state: { from } }) puts it.
-    function arriveAtLogin(from?: { pathname: string; search?: string }) {
+    function arriveAtLogin(from?: { pathname: string; search?: string; hash?: string }) {
       window.history.replaceState(from ? { usr: { from }, key: 'test', idx: 0 } : null, '', '/login');
       Object.defineProperty(window, 'location', {
         configurable: true,
@@ -836,6 +836,16 @@ describe('LoginPage', () => {
         expect(window.location.href).toBe('https://auth.test/authorize?state=xyz');
       });
       expect(sessionStorage.getItem('auth_post_login_redirect')).toBe('/archives?id=5');
+    });
+
+    it.each([
+      ['#layeranvil=123.456', '#layeranvil=123.456'],
+      ['#layeranvil=123.456&redirect=elsewhere', ''],
+    ])('preserves only a numeric LayerAnvil review fragment %s', async (hash, expected) => {
+      arriveAtLogin({ pathname: '/model-sources', search: '?tab=makerworld', hash });
+      render(<LoginPage />);
+      await waitFor(() => expect(window.location.href).toBe('https://auth.test/authorize?state=xyz'));
+      expect(sessionStorage.getItem('auth_post_login_redirect')).toBe('/model-sources?tab=makerworld' + expected);
     });
 
     it('stashes nothing when the user opened /login directly', async () => {
@@ -1080,6 +1090,23 @@ describe('LoginPage', () => {
       await waitFor(() => {
         expect(mockNavigate).toHaveBeenCalledWith('/', { replace: true });
       });
+    });
+
+    it('keeps the review if auth state updates before the login mutation finishes', async () => {
+      const from = { pathname: '/model-sources', search: '?tab=makerworld', hash: '#layeranvil=12.42' };
+      window.history.replaceState({ usr: { from }, key: 'test', idx: 0 }, '', '/login');
+      try {
+        setAuthToken('valid-token', 'session');
+        server.use(http.get('/api/v1/auth/me', () => HttpResponse.json(mockUser)));
+        mockNavigate.mockClear();
+        render(<LoginPage />);
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith(
+          '/model-sources?tab=makerworld#layeranvil=12.42', { replace: true }
+        ));
+        expect(mockNavigate).not.toHaveBeenCalledWith('/', { replace: true });
+      } finally {
+        window.history.replaceState(null, '', '/');
+      }
     });
 
     it('does not redirect an unauthenticated visitor', async () => {

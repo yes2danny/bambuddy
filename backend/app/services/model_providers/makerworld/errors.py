@@ -36,6 +36,15 @@ class MakerWorldNotFoundError(ProviderNotFoundError, MakerWorldError):
     """Raised when a design / profile / instance doesn't exist."""
 
 
+class MakerWorldSelectionChangedError(MakerWorldError):
+    """A reviewed model, profile and instance no longer match uniquely."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The selected MakerWorld profile could not be verified. Resolve the listing again before saving."
+        )
+
+
 class MakerWorldUnavailableError(ProviderUnavailableError, MakerWorldError):
     """Raised on 5xx, network errors, or malformed payloads."""
 

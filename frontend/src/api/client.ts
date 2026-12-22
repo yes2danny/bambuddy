@@ -7377,6 +7377,7 @@ export const api = {
     instance_id: number | null,
     profile_id?: number | null,
     folder_id?: number | null,
+    verify_instance?: boolean,
   ) =>
     request<MakerworldImportResponse>('/makerworld/import', {
       method: 'POST',
@@ -7384,6 +7385,7 @@ export const api = {
         model_id,
         instance_id: instance_id ?? null,
         profile_id: profile_id ?? null,
+        verify_instance,
         folder_id: folder_id ?? null,
       }),
     }),

@@ -1,3 +1,4 @@
+import { reviewRoute } from '../utils/layeranvil';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation } from '@tanstack/react-query';
@@ -27,20 +28,20 @@ export function SetupPage() {
         admin_password: authEnabled ? adminPassword : undefined,
       }),
     onSuccess: async (data) => {
+      const review = reviewRoute(window.location.hash);
       // Refresh auth status after setup
       await refreshAuth();
 
       if (data.auth_enabled) {
         if (data.admin_created) {
           showToast(t('setup.toast.authEnabledAdminCreated'));
-          navigate('/login');
         } else {
           showToast(t('setup.toast.authEnabledExistingAdmins'));
-          navigate('/login');
         }
+        navigate(review ?? '/login');
       } else {
         showToast(t('setup.toast.setupCompleted'));
-        navigate('/');
+        navigate(review ?? '/');
       }
     },
     onError: (error: Error) => {

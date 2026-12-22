@@ -90,6 +90,9 @@ class ProviderResourceRef:
     external_id: str
     sub_id: str | None = None
     original_url: str | None = None
+    # Optional precondition for a reviewed MakerWorld download. The canonical
+    # library key remains the model and profile, as for ordinary imports.
+    expected_instance_id: int | None = None
 
 
 @dataclass

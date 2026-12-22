@@ -3,7 +3,7 @@ name: layeranvil-bridge
 services:
   review:
     build: .
-    image: layeranvil-bambuddy:08l
+    image: layeranvil-bambuddy:08m
     restart: "no"
     ports:
       - "127.0.0.1:18483:8000"

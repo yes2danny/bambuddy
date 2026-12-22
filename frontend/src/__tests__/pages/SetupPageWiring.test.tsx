@@ -22,6 +22,16 @@ describe('SetupPage wiring', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('returns a first-run review to the protected MakerWorld route with both IDs intact', async () => {
+    window.history.replaceState(null, '', '/setup#layeranvil=123.456');
+    render(<SetupPage />);
+    await userEvent.click(screen.getByLabelText(/enable authentication/i));
+    await userEvent.click(screen.getByRole('button', { name: /complete setup/i }));
+    await waitFor(() => expect(window.location.pathname).toBe('/model-sources'));
+    expect(window.location.search + window.location.hash).toBe('?tab=makerworld#layeranvil=123.456');
   });
 
   it('with auth enabled sends auth_enabled:true plus the typed admin credentials', async () => {

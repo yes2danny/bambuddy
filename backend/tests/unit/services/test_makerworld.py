@@ -13,6 +13,7 @@ from backend.app.services.model_providers.makerworld.errors import (
     MakerWorldAuthError,
     MakerWorldForbiddenError,
     MakerWorldNotFoundError,
+    MakerWorldSelectionChangedError,
     MakerWorldUnavailableError,
     MakerWorldUrlError,
 )
@@ -390,6 +391,69 @@ class TestGetDownload:
 
     async def _run(self, service, ref):
         return await service.get_download(ref)
+
+    _REVIEW = ProviderResourceRef(
+        source_type="makerworld", external_id="1400373", sub_id="298919107", expected_instance_id=4028000
+    )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("in_design", [True, False])
+    async def test_review_uses_only_the_verified_instance(self, service, in_design):
+        design = self._design()
+        rows = design["instances"]
+        if not in_design:
+            design["instances"] = []
+        service.get_design = AsyncMock(return_value=design)
+        service.get_design_instances = AsyncMock(return_value={"hits": rows})
+        service.get_instance_download = AsyncMock(return_value=self._manifest())
+        service.get_profile_download = AsyncMock()
+
+        info = await service.get_download(self._REVIEW)
+
+        assert info.ref == self._REVIEW
+        service.get_design.assert_awaited_once_with(1400373)
+        assert service.get_design_instances.await_count == (0 if in_design else 1)
+        service.get_instance_download.assert_awaited_once_with(4028000)
+        service.get_profile_download.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"id": 123},
+            {"instances": []},
+            {"instances": [{"id": 99, "profileId": 298919107}]},
+            {"instances": [{"id": 4028000, "profileId": 99}]},
+            {"instances": [{"id": 4028000}]},
+            {"instances": [{"profileId": 298919107}]},
+            {"instances": [{"id": 4028000, "profileId": 298919107}, {"id": 99, "profileId": 298919107}]},
+            {"instances": [{"id": 4028000, "profileId": 298919107}, {"id": 4028000, "profileId": 99}]},
+        ],
+    )
+    async def test_changed_review_requests_no_signed_url(self, service, changes):
+        service.get_design = AsyncMock(return_value=self._design(**changes))
+        service.get_design_instances = AsyncMock(return_value={"hits": []})
+        service.get_instance_download = AsyncMock()
+        service.get_profile_download = AsyncMock()
+
+        with pytest.raises(MakerWorldSelectionChangedError):
+            await service.get_download(self._REVIEW)
+
+        service.get_instance_download.assert_not_awaited()
+        service.get_profile_download.assert_not_awaited()
+        if changes.get("instances") != []:
+            service.get_design_instances.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_review_never_substitutes_a_profile_download_for_an_empty_instance_link(self, service):
+        service.get_design = AsyncMock(return_value=self._design())
+        service.get_instance_download = AsyncMock(return_value={})
+        service.get_profile_download = AsyncMock()
+
+        with pytest.raises(MakerWorldUnavailableError):
+            await service.get_download(self._REVIEW)
+
+        service.get_profile_download.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_the_link_comes_from_the_instance_behind_the_profile(self, service):

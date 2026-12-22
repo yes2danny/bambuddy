@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
@@ -116,6 +116,97 @@ describe('LayerAnvil review', () => {
     expect(await screen.findByText(/Import blocked/)).toBeInTheDocument();
     expect(screen.queryByText('12 cells')).toBeNull();
     expect(screen.queryByText('9 cells')).toBeNull();
+  });
+
+  it.each([
+    { id: 1452158, profileId: 123 },
+    { id: 123, profileId: 298919564 },
+    { id: 123, profileId: 1452158 },
+    { id: 1452158, profileId: -1 },
+  ])('blocks an ambiguous or invalid pair %j', async (row) => {
+    useAuthedHandlers();
+    const selected = resolveResponse().instances[1];
+    const instances = row.profileId < 0 ? [row] : [selected, row];
+    server.use(http.post('*/makerworld/resolve', () => HttpResponse.json(resolveResponse({ instances }))));
+    window.location.hash = '#layeranvil=1400373.1452158';
+    render(<MakerworldPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /Resolve/i }));
+    expect(await screen.findByText(/Import blocked/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull();
+  });
+
+  it('clears old actions when resolving the same review again fails', async () => {
+    useAuthedHandlers();
+    server.use(http.post('*/makerworld/resolve', () => HttpResponse.json(resolveResponse())));
+    window.location.hash = '#layeranvil=1400373.1452158';
+    render(<MakerworldPage />);
+    const resolve = await screen.findByRole('button', { name: /Resolve/i });
+    await userEvent.click(resolve);
+    expect(await screen.findByText('12 cells')).toBeInTheDocument();
+    server.use(http.post('*/makerworld/resolve', () => HttpResponse.json({ detail: 'Listing unavailable' }, { status: 404 })));
+    await userEvent.click(resolve);
+    await waitFor(() => expect(resolve).toBeEnabled());
+    expect(screen.queryByText('12 cells')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull();
+  });
+
+  it('discards the previous selection on a fragment-only navigation and waits for Resolve', async () => {
+    useAuthedHandlers();
+    server.use(http.post('*/makerworld/resolve', () => HttpResponse.json(resolveResponse())));
+    window.location.hash = '#layeranvil=1400373.1452158';
+    render(<MakerworldPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /Resolve/i }));
+    expect(await screen.findByText('12 cells')).toBeInTheDocument();
+    act(() => {
+      window.history.pushState(null, '', '#layeranvil=1400373.1452154');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(await screen.findByDisplayValue('https://makerworld.com/models/1400373#profileId-1452154')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /Resolve/i }));
+    expect(await screen.findByText('9 cells')).toBeInTheDocument();
+    expect(screen.queryByText('12 cells')).toBeNull();
+  });
+
+  it('verifies the selected pair and rejects a different returned profile before slicing', async () => {
+    useAuthedHandlers();
+    let payload: unknown;
+    server.use(
+      http.post('*/makerworld/resolve', () => HttpResponse.json(resolveResponse())),
+      http.post('*/makerworld/import', async ({ request }) => {
+        payload = await request.json();
+        return HttpResponse.json({ profile_id: 298919107, library_file_id: 22, filename: 'wrong.3mf' });
+      }),
+    );
+    window.location.hash = '#layeranvil=1400373.1452158';
+    render(<MakerworldPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /Resolve/i }));
+    const slice = await screen.findByRole('button', { name: /Save & Slice/ });
+    await waitFor(() => expect(slice).toBeEnabled());
+    await userEvent.click(slice);
+    expect(await screen.findByText(/returned profile differs/)).toBeInTheDocument();
+    expect(payload).toMatchObject({ model_id: 1400373, instance_id: 1452158, profile_id: 298919564, verify_instance: true });
+  });
+
+  it('requires a fresh resolve when the server rejects a changed profile on Save', async () => {
+    useAuthedHandlers();
+    let payload: unknown;
+    server.use(
+      http.post('*/makerworld/resolve', () => HttpResponse.json(resolveResponse())),
+      http.post('*/makerworld/import', async ({ request }) => {
+        payload = await request.json();
+        return HttpResponse.json({ detail: 'Resolve the listing again' }, { status: 409 });
+      }),
+    );
+    window.location.hash = '#layeranvil=1400373';
+    render(<MakerworldPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /Resolve/i }));
+    const [save] = await screen.findAllByRole('button', { name: /^Save$/ });
+    await waitFor(() => expect(save).toBeEnabled());
+    await userEvent.click(save);
+    expect(await screen.findByText(/Resolve the listing again/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Save/ })).toBeNull();
+    expect(payload).toMatchObject({ instance_id: 1452154, profile_id: 298919107, verify_instance: true });
   });
 });
 

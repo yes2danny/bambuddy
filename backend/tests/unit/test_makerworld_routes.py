@@ -9,6 +9,7 @@ listing endpoint.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -26,6 +27,7 @@ from backend.app.services.model_providers.base import (
     ProviderStatus,
 )
 from backend.app.services.model_providers.makerworld import makerworld_provider
+from backend.app.services.model_providers.makerworld.errors import MakerWorldSelectionChangedError
 
 
 def _download_info(
@@ -342,6 +344,58 @@ class TestImport:
     real DB writes, real ``save_3mf_bytes_to_library``, real folder auto-creation."""
 
     _FAKE_3MF_BYTES = b"PK\x03\x04not-a-real-3mf"
+
+    _REVIEW = {"model_id": 1400373, "instance_id": 4028000, "profile_id": 298919107, "verify_instance": True}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", [{"instance_id": None}, {"profile_id": 0}, {"model_id": -1}])
+    async def test_incomplete_review_rejected_before_setup(self, async_client, change):
+        with (
+            patch.object(makerworld_routes, "_build_service", AsyncMock()) as build_service,
+            patch.object(makerworld_routes, "default_import_folder", AsyncMock()) as create_folder,
+        ):
+            resp = await async_client.post("/api/v1/makerworld/import", json={**self._REVIEW, **change})
+
+        assert resp.status_code == 400, resp.text
+        build_service.assert_not_awaited()
+        create_folder.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("changed_result", [False, True])
+    async def test_stale_review_does_not_download_or_write(self, async_client, changed_result):
+        svc = _fake_service(get_download=_download_info(profile_id=99))
+        if not changed_result:
+            svc.get_download.side_effect = MakerWorldSelectionChangedError()
+
+        with (
+            patch.object(makerworld_routes, "_build_service", AsyncMock(return_value=svc)),
+            patch.object(makerworld_routes, "default_import_folder", AsyncMock()) as create_folder,
+            patch.object(makerworld_routes, "save_3mf_bytes_to_library", AsyncMock()) as save,
+        ):
+            resp = await async_client.post("/api/v1/makerworld/import", json=self._REVIEW)
+
+        assert resp.status_code == 409, resp.text
+        assert svc.get_download.await_args.args[0].expected_instance_id == 4028000
+        svc.download.assert_not_awaited()
+        create_folder.assert_not_awaited()
+        save.assert_not_awaited()
+        svc.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_verified_review_retains_normal_library_destination(self, async_client):
+        info = _download_info()
+        info = replace(info, ref=replace(info.ref, expected_instance_id=4028000))
+        svc = _fake_service(
+            get_download=info,
+            download=ProviderDownload(file_bytes=self._FAKE_3MF_BYTES, filename="benchy.3mf"),
+        )
+        with patch.object(makerworld_routes, "_build_service", AsyncMock(return_value=svc)):
+            resp = await async_client.post("/api/v1/makerworld/import", json=self._REVIEW)
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["folder_id"] is not None
+        assert resp.json()["profile_id"] == 298919107
+        svc.download.assert_awaited_once_with(info)
 
     @pytest.mark.asyncio
     async def test_returns_existing_on_source_url_match(self, async_client, db_session):

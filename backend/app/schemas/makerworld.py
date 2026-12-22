@@ -63,7 +63,12 @@ class MakerWorldImportRequest(BaseModel):
     )
     instance_id: int | None = Field(
         default=None,
-        description="Retained for backwards compatibility; no longer used by the download flow.",
+        description="The selected instance. Checked only when verify_instance is true.",
+    )
+    verify_instance: bool = Field(
+        default=False,
+        strict=True,
+        description="Require an exact current MakerWorld model, instance and profile match before importing.",
     )
     folder_id: int | None = Field(default=None, description="Target library folder; null = root")
 

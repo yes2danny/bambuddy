@@ -1,3 +1,4 @@
+import { reviewRoute } from '../utils/layeranvil';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -108,6 +109,13 @@ function OIDCProviderButton({
   );
 }
 
+type LoginOrigin = { pathname?: string; search?: string; hash?: string };
+
+function loginTarget(from: LoginOrigin): string {
+  const review = from.pathname === '/model-sources' ? reviewRoute(from.hash ?? '') : null;
+  return review ?? (from.pathname ?? '') + (from.search ?? '');
+}
+
 export function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -122,9 +130,9 @@ export function LoginPage() {
   // stash (used to survive the OIDC provider round-trip, which kills React
   // state). Falls back to `/` and rejects unsafe targets via sanitize.
   function resolvePostLoginRedirect(): string {
-    const fromState = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
+    const fromState = (location.state as { from?: LoginOrigin } | null)?.from;
     if (fromState?.pathname) {
-      const target = `${fromState.pathname}${fromState.search ?? ''}`;
+      const target = loginTarget(fromState);
       const safe = sanitizeRedirectTarget(target);
       if (safe) return safe;
     }
@@ -181,14 +189,17 @@ export function LoginPage() {
   // credentials form even though the token is live and every request succeeds —
   // making Bambuddy look like it "never stays logged in". Gate on the
   // credentials step so we don't interrupt the 2FA / OIDC-callback branches,
-  // which navigate themselves after loginWithToken. Send to '/' rather than
-  // resolvePostLoginRedirect() to avoid consuming the OIDC redirect stash: an
-  // already-authed direct visit has no pending redirect to honour.
+  // which navigate themselves after loginWithToken. When local sign-in
+  // refreshes the user before the mutation finishes, this effect can also
+  // run. Keep the same validated review destination in both paths without
+  // consuming a pending OIDC redirect for a direct visit.
   useEffect(() => {
     if (!loading && user && step === 'credentials') {
-      navigate('/', { replace: true });
+      const from = (location.state as { from?: LoginOrigin } | null)?.from;
+      const review = from?.pathname === '/model-sources' ? reviewRoute(from.hash ?? '') : null;
+      navigate(review ?? '/', { replace: true });
     }
-  }, [loading, user, step, navigate]);
+  }, [loading, user, step, navigate, location.state]);
 
   const autologinAttemptedRef = useRef(false);
   useEffect(() => {
@@ -207,9 +218,9 @@ export function LoginPage() {
     );
     Promise.race([api.getOIDCAuthorizeUrl(providerId), timeoutPromise])
       .then((result) => {
-        const fromState = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
+        const fromState = (location.state as { from?: LoginOrigin } | null)?.from;
         if (fromState?.pathname) {
-          stashPostLoginRedirect(`${fromState.pathname}${fromState.search ?? ''}`);
+          stashPostLoginRedirect(loginTarget(fromState));
         }
         window.location.href = (result as { auth_url: string }).auth_url;
       })
@@ -411,9 +422,9 @@ export function LoginPage() {
       // Stash the post-login destination from router state so it survives the
       // provider round-trip (window.location.href kills React state). If the
       // user landed on /login directly, fromState is absent and we don't stash.
-      const fromState = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from;
+      const fromState = (location.state as { from?: LoginOrigin } | null)?.from;
       if (fromState?.pathname) {
-        stashPostLoginRedirect(`${fromState.pathname}${fromState.search ?? ''}`);
+        stashPostLoginRedirect(loginTarget(fromState));
       }
       window.location.href = data.auth_url;
     },

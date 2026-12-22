@@ -1,3 +1,4 @@
+import { parseReview } from '../utils/layeranvil';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ADMIN_ONLY_PERMISSIONS, ApiError, api, getAuthToken, setAuthToken } from '../api/client';
 import type { LoginResponse, Permission, TokenPersistence, UserResponse } from '../api/client';
@@ -264,7 +265,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Only redirect if not already on setup page or camera page, and haven't redirected yet
       if (currentPath !== '/setup' && !currentPath.startsWith('/camera/') && !hasRedirectedRef.current) {
         hasRedirectedRef.current = true;
-        window.location.href = '/setup';
+        const hash = window.location.hash;
+        const review = currentPath === '/model-sources' && parseReview(hash);
+        window.location.href = review ? '/setup' + hash : '/setup';
       }
     } else if (!requiresSetup) {
       // Reset redirect flag when setup is no longer required

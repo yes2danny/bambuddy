@@ -1,3 +1,4 @@
+import { reviewRoute } from './utils/layeranvil';
 import { Component, Suspense, type ReactNode, type ErrorInfo } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -181,7 +182,7 @@ function SetupRoute({ children }: { children: React.ReactNode }) {
   // Otherwise, allow access to setup page (even if setup was completed before)
   // This allows users to enable auth later if they skipped it during initial setup
   if (authEnabled) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to={reviewRoute(window.location.hash) ?? '/login'} replace />;
   }
 
   return <>{children}</>;
